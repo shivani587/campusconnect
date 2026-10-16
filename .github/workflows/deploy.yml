@@ -1,0 +1,73 @@
+
+name: CampusConnect CI/CD
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push frontend
+        env:
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          TAG: ${{ github.sha }}
+        run: |
+          docker build -t $REGISTRY/campusconnect-frontend:$TAG ./frontend
+          docker push $REGISTRY/campusconnect-frontend:$TAG
+
+      - name: Build and push event service
+        env:
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          TAG: ${{ github.sha }}
+        run: |
+          docker build -t $REGISTRY/campusconnect-event-service:$TAG ./backend/event-service
+          docker push $REGISTRY/campusconnect-event-service:$TAG
+
+      - name: Build and push student service
+        env:
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          TAG: ${{ github.sha }}
+        run: |
+          docker build -t $REGISTRY/campusconnect-student-service:$TAG ./backend/student-service
+          docker push $REGISTRY/campusconnect-student-service:$TAG
+
+      - name: Configure kubectl
+        run: |
+          aws eks update-kubeconfig \
+            --name "${{ vars.EKS_CLUSTER_NAME }}" \
+            --region "${{ vars.AWS_REGION }}"
+
+      - name: Deploy to EKS
+        env:
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          TAG: ${{ github.sha }}
+        run: |
+          kubectl set image deployment/campusconnect-frontend *=${REGISTRY}/campusconnect-frontend:${TAG}
+          kubectl set image deployment/event-service *=${REGISTRY}/campusconnect-event-service:${TAG}
+          kubectl set image deployment/student-service *=${REGISTRY}/campusconnect-student-service:${TAG}
+
+          kubectl rollout status deployment/campusconnect-frontend --timeout=180s
+          kubectl rollout status deployment/event-service --timeout=180s
+          kubectl rollout status deployment/student-service --timeout=180s
